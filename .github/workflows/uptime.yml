@@ -1,0 +1,90 @@
+name: Uptime Check
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all sites (3 tries each)
+        id: check
+        run: |
+          FAILS=""
+          for url in "https://mrpos.live/" "https://app.mrpos.live/" "https://mrpos.live/blog/"; do
+            ok=0
+            for i in 1 2 3; do
+              if curl -fsS -m 25 -o /dev/null "$url"; then ok=1; break; fi
+              sleep 20
+            done
+            if [ "$ok" -eq 0 ]; then FAILS="$FAILS $url"; fi
+          done
+          echo "fails=$FAILS" >> "$GITHUB_OUTPUT"
+          echo "FAILED_URLS=$FAILS"
+
+      - name: Open alert issue (down)
+        if: steps.check.outputs.fails != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FAILS: ${{ steps.check.outputs.fails }}
+        run: |
+          NUM=$(curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/issues?state=open&per_page=100" \
+            | jq -r '[.[] | select(.title=="🚨 Uptime ALERT — site down")][0].number // empty')
+          BODY=$(jq -n --arg b "🔴 DOWN at $(date -u '+%F %T') UTC — failed URLs:$FAILS" '{body:$b}')
+          if [ -z "$NUM" ]; then
+            TITLE=$(jq -n --arg t "🚨 Uptime ALERT — site down" '{title:$t}')
+            curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -d "$TITLE" \
+              "https://api.github.com/repos/$REPO/issues" | jq -r '.number' > /tmp/num
+            NUM=$(cat /tmp/num)
+          fi
+          curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -d "$BODY" \
+            "https://api.github.com/repos/$REPO/issues/$NUM/comments" > /dev/null
+          echo "Alerted on issue #$NUM"
+
+      - name: Close alert issue (recovered)
+        if: steps.check.outputs.fails == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          NUM=$(curl -s -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$REPO/issues?state=open&per_page=100" \
+            | jq -r '[.[] | select(.title=="🚨 Uptime ALERT — site down")][0].number // empty')
+          if [ -n "$NUM" ]; then
+            BODY=$(jq -n --arg b "✅ RECOVERED at $(date -u '+%F %T') UTC — all sites responding" '{body:$b}')
+            curl -s -X POST -H "Authorization: Bearer $GH_TOKEN" -d "$BODY" \
+              "https://api.github.com/repos/$REPO/issues/$NUM/comments" > /dev/null
+            curl -s -X PATCH -H "Authorization: Bearer $GH_TOKEN" -d '{"state":"closed"}' \
+              "https://api.github.com/repos/$REPO/issues/$NUM" > /dev/null
+            echo "Recovery noted on issue #$NUM"
+          else
+            echo "All up, no open alerts"
+          fi
+
+  keepalive:
+    # GitHub 60 din tak inactive repo ki schedule band kar deta hai —
+    # har mahine 1 tareekh ko empty commit repo ko active rakhta hai
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    needs: ping
+    steps:
+      - name: Monthly keepalive (1st of month only)
+        run: |
+          if [ "$(date -u +%d)" = "01" ]; then
+            git clone -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" repo
+            cd repo
+            git config user.email "uptime@mrpos.live"
+            git config user.name "uptime-bot"
+            git commit -q --allow-empty -m "keepalive $(date -u '+%F')"
+            git push -q origin main
+            echo "keepalive pushed"
+          else
+            echo "not the 1st — skip"
+          fi
