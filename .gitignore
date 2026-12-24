@@ -1,0 +1,15 @@
+# GitHub storage usool 2026-12-24: database, logs, cache band
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+logs/
+.cache/
+cache/
+.next/cache/
+node_modules/.cache/
+__pycache__/
+*.pyc
